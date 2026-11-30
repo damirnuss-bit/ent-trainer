@@ -3,10 +3,11 @@
 python3 build.py 0 ru --voice voice/ep1_ru.mp3   # озвучка одним файлом (ElevenLabs/vidIQ, паузы 2.5 с между фразами)
 python3 build.py 0 kk --eleven                    # ElevenLabs по фразам (ключ в ELEVENLABS_API_KEY), самый живой голос
 python3 build.py 0 kk --edge kk-KZ-DauletNeural  # голос Microsoft Edge по фразам, без ключа и лимитов (pip install edge-tts)
+python3 build.py 0 kk --piper kk_KZ-issai-high:0 # Piper локально, голоса в ~/Movies/ent-quiz/piper/voices (бесплатно, CC-BY-4.0 для kk)
 python3 build.py 0 ru --script                   # только напечатать текст для озвучки
 Результат: out/ep01_ru.mp4 и out/ep01_ru.txt (подпись к посту)
 """
-import json, subprocess, sys, os, shutil
+import json, subprocess, sys, os, shutil, time
 import numpy as np
 from scipy.io import wavfile
 from pathlib import Path
@@ -106,12 +107,32 @@ def eleven_segments(texts, tmp, lang):
 
 
 def edge_segments(texts, voice, tmp):
-    out = []
+    import hashlib
+    cache = HERE / 'voice_cache' / 'edge'; cache.mkdir(parents=True, exist_ok=True); out = []
+    for i, t in enumerate(texts):  # готовые фразы кэшируются: повторный запуск озвучивает только недостающие
+        f = cache / (hashlib.sha1(f'{voice}|{t}'.encode()).hexdigest()[:16] + '.mp3')
+        for attempt in range(40):  # сервис Microsoft часто обрывается (NoAudioReceived): повторяем с паузой
+            if f.exists() and f.stat().st_size: break
+            g = tmp / f'seg{i}.mp3'
+            if subprocess.run(['edge-tts', '--voice', voice, '--text', t, '--write-media', str(g)], stderr=subprocess.DEVNULL).returncode == 0 and g.stat().st_size:
+                shutil.move(g, f); time.sleep(4); break  # пауза: Microsoft режет частые запросы
+            time.sleep(min(10 + 5 * attempt, 90))
+        else: sys.exit('edge-tts не ответил 40 раз подряд, запусти ещё раз')
+        out.append(decode(f))
+    return out
+
+
+PIPER = Path(os.environ.get('PIPER_HOME', Path.home() / 'Movies/ent-quiz/piper'))
+
+
+def piper_segments(texts, spec, tmp):
+    """Piper (локально, без интернета): spec = имя голоса из PIPER_HOME/voices[:номер диктора], например kk_KZ-issai-high:2"""
+    name, _, spk = spec.partition(':'); out = []
+    model = PIPER / 'voices' / f'{name}.onnx'
     for i, t in enumerate(texts):
-        f = tmp / f'seg{i}.mp3'
-        for attempt in range(4):  # сервис Microsoft иногда обрывается (NoAudioReceived): повторяем
-            if subprocess.run(['edge-tts', '--voice', voice, '--text', t, '--write-media', str(f)]).returncode == 0 and f.stat().st_size: break
-        else: sys.exit('edge-tts не ответил 4 раза подряд, запусти ещё раз')
+        f = tmp / f'piper{i}.wav'
+        cmd = [str(PIPER / 'venv/bin/piper'), '-m', str(model), '-f', str(f)] + (['-s', spk] if spk else [])
+        subprocess.run(cmd, input=t.encode(), check=True, capture_output=True)
         out.append(decode(f))
     return out
 
@@ -148,6 +169,8 @@ def main():
         d = Path(sys.argv[sys.argv.index('--segdir') + 1]); segs = [decode(d / f'seg{i}.mp3') for i in range(len(texts))]
     elif '--eleven' in sys.argv:
         segs = eleven_segments(texts, tmp, lang)
+    elif '--piper' in sys.argv:
+        segs = piper_segments(for_voice(texts, lang), sys.argv[sys.argv.index('--piper') + 1], tmp)
     else:
         segs = edge_segments(for_voice(texts, lang), sys.argv[sys.argv.index('--edge') + 1], tmp)
     for o in [a for i, a in enumerate(sys.argv) if i and sys.argv[i - 1] == '--seg']:  # --seg 11=cta.mp3 заменить одну фразу
@@ -210,8 +233,8 @@ def main():
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-framerate', '30', '-i', str(tmp / 'frames/f%04d.jpg'), '-i', str(tmp / 'audio.wav'),
                     '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest',
                     '-movflags', '+faststart', str(out / f'{name}.mp4')], check=True)
-    cap = {'ru': 'Готов к ЕНТ? 5 вопросов от лёгкого до невозможного. Пиши в комменты, сколько набрал 👇\nДальше тренируйся в Telegram: @enttrainer_bot (ссылка в профиле), платить ничего не надо\n#ент #ент2027 #подготовкакент #тест #казахстан',
-           'kk': 'ҰБТ-ға дайынсың ба? Оңайдан мүмкін еместке дейін 5 сұрақ. Нәтижеңді комментарийге жаз 👇\nАры қарай Telegram-да жаттық: @enttrainer_bot (сілтеме профильде), ештеңе төлеудің қажеті жоқ\n#ұбт #ұбт2027 #ұбтдайындық #тест #қазақстан'}[lang]
+    cap = {'ru': 'Готов к ЕНТ? 5 вопросов от лёгкого до невозможного. Пиши в комменты, сколько набрал 👇\nДальше тренируйся в Telegram: @enttrainer_bot. Больше 10 000 вопросов по всем предметам ЕНТ, на русском и казахском. Переходи и попробуй, ссылка в профиле\n#ент #ент2027 #подготовкакент #тест #казахстан',
+           'kk': 'ҰБТ-ға дайынсың ба? Оңайдан мүмкін еместке дейін 5 сұрақ. Нәтижеңді комментарийге жаз 👇\nАры қарай Telegram-да жаттық: @enttrainer_bot. Барлық пән бойынша 10 000-нан астам сұрақ, қазақша және орысша. Өтіп, байқап көр, сілтеме профильде\n#ұбт #ұбт2027 #ұбтдайындық #тест #қазақстан'}[lang]
     (out / f'{name}.txt').write_text(cap + '\n\nОтветы/жауаптар: ' + ', '.join(q[lang]['options'][q['correct']] for q in ep) + '\n', encoding='utf-8')
     shutil.rmtree(tmp / 'frames')
     print(out / f'{name}.mp4', f'{total:.1f} c')

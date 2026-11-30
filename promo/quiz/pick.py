@@ -1,8 +1,8 @@
 """Собирает выпуски «Готов к ЕНТ? 5 вопросов» из банка вопросов приложения.
 
 python3 pick.py                 # первый запуск: выпуски из списка CURATED (руками отобранные)
-python3 pick.py --auto 10       # дописать +10 выпусков: по одному вопросу из 5 групп (история, математика,
-                                # биология, химия, физика), только лёгкие и короткие, без формул и без повторов (used.json)
+python3 pick.py --auto 10       # дописать +10 выпусков: история Казахстана, мат. грамотность, затем профильная пара
+                                # (пары по кругу, см. PAIRS); только короткие, без формул и без повторов (used.json)
 Результат: episodes.json (выпуск N = строка N-1, уже готовые не меняются)
 """
 import json, random, re, sys
@@ -15,7 +15,21 @@ SUBJ = {'history': ('История Казахстана', 'Қазақстан �
         'mathlit': ('Мат. грамотность', 'Мат. сауаттылық'),
         'biology': ('Биология', 'Биология'),
         'chemistry': ('Химия', 'Химия'),
-        'physics': ('Физика', 'Физика')}
+        'physics': ('Физика', 'Физика'),
+        'geography': ('География', 'География'),
+        'worldhist': ('Всемирная история', 'Дүниежүзі тарихы'),
+        'informatics': ('Информатика', 'Информатика'),
+        'english': ('Английский язык', 'Ағылшын тілі'),
+        'law': ('Основы права', 'Құқық негіздері')}
+# Как на ЕНТ: сначала обязательные (история Казахстана, мат. грамотность; грамотность чтения не берём:
+# там текст на 350+ знаков, в ролик не влезает), потом профильная пара. Пары идут по кругу.
+# Пары «Русский язык + литература» и «Казахский язык + литература» пока не берём: вопрос про русскую грамматику
+# в казахском ролике (и наоборот) выглядит странно.
+MANDATORY = ['history', 'mathlit']
+PAIRS = [['math', 'physics'], ['chemistry', 'biology'], ['math', 'informatics'], ['math', 'geography'],
+         ['biology', 'geography'], ['chemistry', 'physics'], ['geography', 'worldhist'], ['geography', 'english'],
+         ['worldhist', 'english'], ['worldhist', 'law']]
+NEW_FROM = 7  # выпуски 1–7 собраны по старой схеме; с 8-го пары идут с начала списка
 # порядок в ролике: от лёгкого к «ну это все знают» в конце не нужен, просто чередуем предметы
 CURATED = [
     ['bio-cell-0030', 'ml-percent-0001', 'chem-general-0025', 'hist-khanate-0001', 'phys-mkt-0003'],
@@ -76,18 +90,20 @@ def main():
     rng = random.Random(len(eps) * 7919 + len(used))
     if '--auto' in sys.argv:
         n = int(sys.argv[sys.argv.index('--auto') + 1])
-        # не берём почти одинаковые шаблонные вопросы: одна тема = один вопрос на выпуск, и тема не чаще раза в 3 выпуска
-        # сначала только лёгкие (difficulty 1); когда они кончатся, добавятся короткие средние (2)
-        pools = [[q for q in qs.values() if q['subject'] in g and short_easy(q, 1) and not has_formula(q)] for g in GROUPS]
-        pools2 = [[q for q in qs.values() if q['subject'] in g and short_easy(q, 2) and not has_formula(q)] for g in GROUPS]
+        # выпуск: 1 история Казахстана, 2 мат. грамотность, 3 и 4 профильная пара, 5 ещё один вопрос из пары (сложнее)
+        # одна тема = один вопрос, тема не чаще раза в 3 выпуска; сначала лёгкие, потом короткие средние
+        def pool(subj, d):
+            return [q for q in qs.values() if q['subject'] == subj and short_easy(q, d) and not has_formula(q)]
         recent = []
         for _ in range(n):
+            k = len(eps) - NEW_FROM; pair = PAIRS[k % len(PAIRS)]
+            slots = [(MANDATORY[0], 1), (MANDATORY[1], 1), (pair[0], 1), (pair[1], 1), (pair[k // len(PAIRS) % 2], 2)]
             ep = []
-            for pool, pool2 in zip(pools, pools2):
+            for subj, d in slots:
                 ok = lambda q: q['id'] not in used and (q['subject'], q['topic']) not in recent[-15:]
-                cand = [q for q in pool if ok(q)] or [q for q in pool2 if ok(q)]
+                cand = [q for q in pool(subj, d) if ok(q) and q['difficulty'] == d] or [q for q in pool(subj, 2) if ok(q)]
                 if not cand:
-                    print('банк простых вопросов закончился'); break
+                    print('простые вопросы закончились:', subj); break
                 q = rng.choice(cand); used.add(q['id']); recent.append((q['subject'], q['topic'])); ep.append(item(q, rng))
             if len(ep) == 5:
                 eps.append(ep)

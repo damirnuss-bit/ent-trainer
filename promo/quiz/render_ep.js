@@ -5,7 +5,7 @@ const fs = require('fs');
   const job = JSON.parse(fs.readFileSync(process.argv[2]));
   const [a, b] = process.argv.slice(3).map(Number);
   fs.mkdirSync(job.frames, { recursive: true });
-  const br = await chromium.launch();
+  const br = await chromium.launch({ channel: 'chrome' });
   const p = await br.newPage({ viewport: { width: 540, height: 960 }, deviceScaleFactor: 2 });
   await p.goto('file://' + __dirname + '/quiz.html');
   await p.evaluate(() => window.ready);
